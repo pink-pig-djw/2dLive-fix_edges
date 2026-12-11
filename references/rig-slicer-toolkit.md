@@ -25,7 +25,7 @@ Dependencies: Python 3.10+, `numpy`, `opencv-python` (`cv2`), `Pillow`.
      - `mode: "ncc"` — grayscale normalized cross-correlation over `srcBox` / `searchBox` across `scales: [lo, hi, step]` (ideal for `body_clean` and head-crop mouth/expression sheets)
      - `mode: "mask"` — multi-channel HSV/alpha weight-map search with positive targets and negative `penalize` classes (ideal for `face_clean`, `hair_front`, `hair_back`, and accessories with scale drift)
 2. **`parts`**: Declaratively slices each part from an aligned sheet (`from`), in order so later parts can subtract earlier parts (`op: "part"`).
-   - **Select ops**: `box`, `polygon`, `color` (presets: `red`, `hair`, `skin`, `dark`, `white`, `blue`, or explicit `{h, s, v}` ranges), `part` (`set` / `and` / `or` / `sub` with optional `dilate` / `erode`), `close`, `open`, `dilate`, `erode`, `fillHoles`, `components` (`minArea`, `largest`, `near`), `feather`.
+   - **Select ops**: `box`, `polygon`, `color` (presets: `red`, `hair`, `skin`, `dark`, `white`, `blue`, or explicit `{h, s, v}` ranges), `part` (`set` / `and` / `or` / `sub` with optional `dilate` / `erode`), `growInto` (cleanly pads torso edges inward into subtracted limbs without leaving outer limb outlines), `close`, `open`, `dilate`, `erode`, `fillHoles`, `components` (`minArea`, `largest`, `near`), `feather`.
    - **Post ops**:
      - `stretchUp`: stretches a horizontal neck band upward (`x`, `fromY`, `band`, `rows`) to prevent head-neck detachment on large tilts.
      - `inpaint`: OpenCV Telea inpainting of highlight pixels inside irises (`class`, `r`, `dilate`).
@@ -34,7 +34,7 @@ Dependencies: Python 3.10+, `numpy`, `opencv-python` (`cv2`), `Pillow`.
      - `erodeAlpha`: tightens outer alpha fringe by `r` pixels.
 3. **`mouths`**: Aligns head-crop AIUEO mouth sheets (`mouth_closed`, `mouth_vowel_A/I/U/E/O`), crops `box`, and keys each against local skin tone (`localKey`).
 4. **`expressions`**: Aligns head-crop expression sheets (`expr_happy`, `expr_shy`, `expr_smug`, `expr_surprised`, etc.), clips to `faceMaskPart` (`face_base`), removes hair/accessory occluders (`remove`), optionally keeps glow pixels, and emits `hideOnExpr` metadata.
-5. **`outputs`**: Runs **`fix_edges`** (alpha bleeding into transparent pixels + edge-color replacement from nearest solid pixels + optional `trim`, configurable globally or per part via `"edgeFix": {"edgeColor": true, "trim": 0, "solid": 230}` or `"edgeFix": false`), then writes padded `parts/*.png` (`PAD = 3`), schema-2 `rig.json`, `avatar.png` (cropped from `avatarBox`), `verify_composite.png`, and (with `--debug`) alignment overlay images + `parts_contact.png`.
+5. **`outputs`**: Runs **`fix_edges`** (alpha bleeding into transparent pixels + edge-color replacement + `fringe` removal of detached outer specks + optional per-part `halo` removal & `aa` re-antialiasing for mint-green keyed silhouettes + optional `trim`, configurable globally or per part via `"edgeFix": {"edgeColor": true, "trim": 0, "solid": 230, "fringe": true, "halo": false, "aa": false}` or `"edgeFix": false`), then writes padded `parts/*.png` (`PAD = 3`), schema-2 `rig.json`, `avatar.png` (cropped from `avatarBox`), `verify_composite.png`, and (with `--debug`) alignment overlay images + `parts_contact.png`.
 
 ---
 

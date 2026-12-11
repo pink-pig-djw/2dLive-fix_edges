@@ -249,7 +249,15 @@ class Builder:
                         X = cv2.dilate(X.astype(np.uint8), disk(op["dilate"])) > 0
                     if op.get("erode"):
                         X = cv2.erode(X.astype(np.uint8), disk(op["erode"])) > 0
+                    if "box" in op:
+                        X = X & _box_mask(X.shape, op["box"])
                     M = _combine(M, X, mode)
+                elif kind == "growInto":
+                    # grow the current selection r px into another part's area (an underlap so the seam
+                    # never opens when that part moves), without re-adding the part's outer outline
+                    X = self.part_mask[op["id"]] > 0.5
+                    grow = cv2.dilate(M.astype(np.uint8), disk(op.get("r", 6))) > 0
+                    M = M | (X & grow & (rgba[..., 3] > 0))
                 elif kind in ("close", "open", "dilate", "erode"):
                     f = {"close": lambda m, k: cv2.morphologyEx(m, cv2.MORPH_CLOSE, k),
                          "open": lambda m, k: cv2.morphologyEx(m, cv2.MORPH_OPEN, k),
@@ -303,6 +311,19 @@ class Builder:
             rgba[..., :3] = np.where(rgba[..., 3:4] > 0, col, rgba[..., :3])
         elif kind == "localKey":
             rgba = self.local_key(rgba, op)
+        elif kind == "matchColor":
+            # shift this part's colours so the median of `class` inside it matches the median of the same
+            # class in a reference sheet region (e.g. make a separately drawn face match the master skin)
+            ref = self.sheets[op.get("sheet", "master")]["rgba"]
+            rm = color_mask(ref[..., :3], op["class"]) & (ref[..., 3] > 200)
+            if "refBox" in op:
+                rm &= _box_mask(rm.shape, op["refBox"])
+            pm = color_mask(rgba[..., :3], op["class"]) & (rgba[..., 3] > 200)
+            if rm.sum() > 20 and pm.sum() > 20:
+                delta = np.median(ref[..., :3][rm], 0) - np.median(rgba[..., :3][pm], 0)
+                w = float(op.get("strength", 1.0))
+                rgba[..., :3] = np.clip(rgba[..., :3] + w * delta, 0, 255)
+                print(f"[color] {pid}: shift {np.round(w * delta, 1).tolist()}")
         elif kind == "erodeAlpha":
             a = rgba[..., 3]
             rgba[..., 3] = np.minimum(a, cv2.erode(a, disk(op.get("r", 1))))
@@ -428,6 +449,9 @@ class Builder:
                 if rem.get("dilate"):
                     X = cv2.dilate(X.astype(np.uint8), disk(rem["dilate"])) > 0
                 M &= ~X
+            if ec.get("fillHoles", True):
+                # a colour removal must never punch holes inside the face (open mouths, red blush...)
+                M = fill_holes(M.astype(np.uint8)) & face_in & (sheet[..., 3] > 127)
             Mf = M.astype(np.float32)
             if ec.get("feather", 1.2) > 0:
                 Mf = cv2.GaussianBlur(Mf, (0, 0), ec.get("feather", 1.2)) * M
@@ -442,6 +466,8 @@ class Builder:
                 Mf = np.maximum(Mf, Kf)
             rgba = sheet.copy()
             rgba[..., 3] = 255 * Mf
+            for op in ec.get("post", []) + it.get("post", []):
+                rgba = self.post_op(it["id"], rgba, op)
             fb = bbox(face.astype(np.float32) * 255)
             spec = {"id": it["id"], "name": it.get("name", it["id"]), "nameZh": it.get("nameZh", it["id"]),
                     "group": "face", "z": it.get("z", ec.get("zBase", 15.5) + i * 0.05),
@@ -487,7 +513,9 @@ class Builder:
                 ef.update(p["edgeFix"])
             if ef is not None:
                 p["rgba"][y0:y1, x0:x1] = fix_edges(p["rgba"][y0:y1, x0:x1], edge_color=ef.get("edgeColor", True),
-                                                    trim=int(ef.get("trim", 0)), solid=ef.get("solid", 230))
+                                                    trim=int(ef.get("trim", 0)), solid=ef.get("solid", 230),
+                                                    fringe=ef.get("fringe", 0), halo=ef.get("halo", 0),
+                                                    aa=ef.get("aa", 0.0))
             save_rgba(p["rgba"][y0:y1, x0:x1], parts_dir / f"{p['id']}.png")
             e = {"id": p["id"], "name": p["name"], "nameZh": p["nameZh"], "group": p["group"], "zIndex": p["z"],
                  "pivot": [round(p["pivot"][0], 2), round(p["pivot"][1], 2)],

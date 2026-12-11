@@ -175,17 +175,40 @@ def bleed_from_solid(rgba: np.ndarray, solid=230, max_steps=24) -> np.ndarray:
     return col
 
 
-def fix_edges(rgba: np.ndarray, edge_color=True, trim=0, solid=230) -> np.ndarray:
+def fix_edges(rgba: np.ndarray, edge_color=True, trim=0, solid=230, fringe=0, halo=0, aa=0.0) -> np.ndarray:
     """Remove light/tinted halos that appear when straight-alpha textures are filtered on the GPU.
     - every alpha=0 pixel gets the colour of the nearest solid pixel (alpha bleeding), so bilinear
       sampling never mixes in white/black/backdrop colour;
     - edge_color: semi-transparent pixels also take the solid neighbour colour (kills backdrop
       residue in the anti-aliased rim; the alpha itself is kept);
+    - fringe: remove faint (<50% alpha) pixels farther than N px from solid ones (keying debris);
+    - halo: drop semi-transparent rim pixels brighter than the inner solid colour by more than N levels;
+    - aa: Gaussian sigma for softening a hard, staircase outline (keyed sheets with no AA left);
     - trim: shrink alpha by N px (min filter) before the above, for layers with a hard light rim."""
     out = rgba.copy()
+    if fringe > 0:
+        # drop the ragged see-through fringe that keying leaves outside a light halo around line art:
+        # faint pixels (alpha < 50%) farther than `fringe` px from any near-solid pixel
+        core = (out[..., 3] >= 0.9 * 255).astype(np.uint8)
+        # intentionally soft layers (blush, glow, tiny highlights) are mostly faint: leave them alone
+        if core.sum() >= 0.6 * out[..., 3].sum() / 255 and core.sum() >= 50:
+            near = cv2.dilate(core, disk(int(fringe))) > 0
+            out[..., 3] = np.where((out[..., 3] < 128) & ~near, 0, out[..., 3])
     if trim > 0:
         out[..., 3] = cv2.erode(out[..., 3], np.ones((2 * trim + 1, 2 * trim + 1), np.uint8))
+    if aa > 0:
+        # anti-alias a hard (0/255 staircase) silhouette: blur alpha only in a thin band at the outline
+        a0 = out[..., 3]
+        inner = cv2.erode((a0 >= 250).astype(np.uint8), disk(1)) > 0
+        soft = cv2.GaussianBlur(a0, (0, 0), aa)
+        out[..., 3] = np.where(inner, a0, np.minimum(np.maximum(soft, a0 * 0.6), 255))
     bled = bleed_from_solid(out, solid)
+    if halo > 0:
+        # a light rim drawn outside the line art (common in generated sheets) survives keying as
+        # half-transparent near-white pixels; drop rim pixels much brighter than the solid colour inside
+        semi = (out[..., 3] > 0) & (out[..., 3] < solid)
+        lum = out[..., :3].mean(-1)
+        out[..., 3] = np.where(semi & (lum - bled.mean(-1) > halo), 0, out[..., 3])
     a = out[..., 3]
     replace = (a == 0) | ((a < solid) if edge_color else np.zeros_like(a, bool))
     out[..., :3] = np.where(replace[..., None], bled, out[..., :3])
@@ -195,17 +218,30 @@ def fix_edges(rgba: np.ndarray, edge_color=True, trim=0, solid=230) -> np.ndarra
 # ----------------------------------------------------------------------------- geometry
 def warp(img: np.ndarray, sx, sy, tx, ty, size, interp=cv2.INTER_CUBIC) -> np.ndarray:
     """Map source -> canvas with x' = sx*x + tx, y' = sy*y + ty. RGBA is warped premultiplied."""
-    M = np.float32([[sx, 0, tx], [0, sy, ty]])
     kw = dict(flags=interp, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
+    pre = 1.0
+    if max(sx, sy) < 0.7:
+        # strong downscale: area-average first so 1px line art stays a continuous thin line instead of
+        # breaking into dots (warpAffine only samples a few source pixels per output pixel)
+        pre = min(1.0, max(sx, sy) * 1.5)
     if img.ndim == 3 and img.shape[2] == 4:
         a = img[..., 3:4] / 255.0
         pm = np.dstack([img[..., :3] * a, img[..., 3:4]]).astype(np.float32)
+    else:
+        pm = img.astype(np.float32)
+    if pre < 1.0:
+        h, w0 = pm.shape[:2]
+        nw, nh = max(1, round(w0 * pre)), max(1, round(h * pre))
+        pm = cv2.resize(pm, (nw, nh), interpolation=cv2.INTER_AREA)
+        sx, sy = sx * w0 / nw, sy * h / nh
+    M = np.float32([[sx, 0, tx], [0, sy, ty]])
+    if img.ndim == 3 and img.shape[2] == 4:
         w = cv2.warpAffine(pm, M, size, **kw)
         w[..., 3] = np.clip(w[..., 3], 0, 255)
         aa = np.maximum(w[..., 3:4] / 255.0, 1e-4)
         w[..., :3] = np.clip(w[..., :3] / aa, 0, 255) * (w[..., 3:4] > 0.5)
         return w
-    return cv2.warpAffine(img.astype(np.float32), M, size, **kw)
+    return cv2.warpAffine(pm, M, size, **kw)
 
 
 def _frange(r):
